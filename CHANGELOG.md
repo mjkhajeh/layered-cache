@@ -5,6 +5,8 @@ Release versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [1.0.0] - 2026-12-27
+
 ### Added
 
 - Composer metadata identifies the package author and advertises
