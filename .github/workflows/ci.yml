@@ -1,0 +1,100 @@
+name: Layered Cache
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  php:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ['8.0', '8.1', '8.2', '8.3', '8.4', '8.5']
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+      memcached:
+        image: memcached:1.6-alpine
+        ports: ['11211:11211']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: redis, memcached
+          tools: composer:v2
+          coverage: none
+      - run: composer validate --strict
+      - run: composer install --no-interaction --prefer-dist
+      - run: composer dump-autoload --optimize --strict-psr --strict-ambiguous
+      - run: composer audit --locked
+      - run: composer lint
+      - run: node --check wordpress/assets/js/cache.js
+      - run: composer test
+        env:
+          TEST_REDIS_PORT: '6379'
+          TEST_MEMCACHED_PORT: '11211'
+
+  wordpress:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        db: ['mysql:8.4', 'mariadb:10.11']
+    services:
+      database:
+        image: ${{ matrix.db }}
+        ports: ['3306:3306']
+        env:
+          MYSQL_ROOT_PASSWORD: localroot
+          MYSQL_DATABASE: wordpress
+          MYSQL_USER: wordpress
+          MYSQL_PASSWORD: localtest
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost || mariadb-admin ping -h localhost"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mysqli
+          tools: composer:v2, wp-cli
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist
+      - run: |
+          cd "$RUNNER_TEMP"
+          wp core download
+          wp config create --dbhost=127.0.0.1 --dbname=wordpress --dbuser=wordpress --dbpass=localtest
+          wp core install --url=http://localhost --title=Test --admin_user=test --admin_password=localtest --admin_email=test@example.org --skip-email
+      - run: composer test:wordpress
+        env:
+          WP_LOAD_PATH: ${{ runner.temp }}/wp-load.php
+
+  release:
+    needs: [php, wordpress]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: zip
+          tools: composer:v2
+      - run: composer release
+      - run: |
+          git archive --format=zip -o "$RUNNER_TEMP/source.zip" HEAD
+          php tests/archive.php "$RUNNER_TEMP/source.zip"
+          unzip -q dist/layered-cache.zip -d "$RUNNER_TEMP/library"
+          cd "$RUNNER_TEMP"
+          mkdir consumer
+          cd consumer
+          cp ../library/examples/php/products.php .
+          composer init --name=example/consumer --no-interaction
+          composer config repositories.library path ../library
+          composer require 'mjkhajeh/layered-cache:@dev' --no-interaction
+          php products.php --clear | grep -F 'MISS: loading products'
+          php products.php | grep -F 'HIT: loaded from cache'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: layered-cache
+          path: dist/layered-cache.zip

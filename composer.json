@@ -1,0 +1,61 @@
+{
+    "name": "mjkhajeh/layered-cache",
+    "description": "File-backed PHP cache with a PSR-16 adapter, optional Redis and Memcached stores, and WordPress database synchronization via WPORM.",
+    "keywords": ["cache", "file-cache", "redis", "memcached", "psr-16", "simple-cache", "wordpress", "wporm"],
+    "type": "library",
+    "homepage": "https://github.com/mjkhajeh/layered-cache",
+    "support": {
+        "issues": "https://github.com/mjkhajeh/layered-cache/issues",
+        "source": "https://github.com/mjkhajeh/layered-cache"
+    },
+    "license": "MIT",
+    "authors": [
+        { "name": "MohammadJafar Khajeh" }
+    ],
+    "require": {
+        "php": ">=8.0",
+        "ext-json": "*",
+        "mjkhajeh/wporm": "^4.8",
+        "mjkhajeh/whitebox": "^2.16",
+        "psr/simple-cache": "^3.0"
+    },
+    "provide": {
+        "psr/simple-cache-implementation": "3.0"
+    },
+    "suggest": {
+        "ext-redis": "Enables Redis caching",
+        "ext-memcached": "Enables Memcached caching"
+    },
+    "autoload": { "psr-4": {
+        "MJ\\LayeredCache\\": "src/",
+        "MJ\\LayeredCache\\WordPress\\": "wordpress/"
+    } },
+    "archive": { "exclude": [
+        "*", ".*",
+        "!/composer.json", "!/LICENSE", "!/README.md", "!/CHANGELOG.md", "!/CONTRIBUTING.md",
+        "!/examples/README.md", "!/examples/php/products.php", "!/examples/wordpress/recent-posts-cache.php",
+        "!/src/Cache.php", "!/src/InvalidKey.php", "!/src/MemcachedStore.php",
+        "!/src/MemoryStore.php", "!/src/RedisStore.php", "!/src/SimpleCache.php",
+        "!/wordpress/Cache.php", "!/wordpress/Manager.php", "!/wordpress/Models/CacheModel.php",
+        "!/wordpress/Cronjobs/RemoveCache.php", "!/wordpress/Cronjobs/SyncCache.php",
+        "!/wordpress/assets/js/cache.js"
+    ] },
+    "scripts": {
+        "release": [
+            "@composer validate --strict",
+            "@composer archive --format=zip --dir=dist --file=layered-cache",
+            "@php tests/archive.php dist/layered-cache.zip"
+        ],
+        "lint": "@php tests/lint.php",
+        "test": ["@php tests/run.php", "@test:psr16"],
+        "test:psr16": "@php tests/simple-cache.php",
+        "test:wordpress": "@php tests/wordpress.php"
+    },
+    "scripts-descriptions": {
+        "lint": "Check PHP syntax across the package, examples and tests.",
+        "test": "Run the storage and PSR-16 adapter tests.",
+        "test:psr16": "Run the PSR-16 v3 adapter tests in isolation.",
+        "test:wordpress": "Run integration tests against the site specified by WP_LOAD_PATH.",
+        "release": "Build and verify dist/layered-cache.zip (requires ext-zip)."
+    }
+}
