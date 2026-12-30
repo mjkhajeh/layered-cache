@@ -91,8 +91,7 @@ final class Cache {
         $data = json_encode(compact('key', 'expires', 'value', 'revision'), JSON_THROW_ON_ERROR);
         $path = $this->path($key);
         $saved = $this->withLock('.lock', function () use ($path, $data, $revision) {
-            if( !file_exists( $path . '.rev' ) || !is_file( $path . '.rev' ) ) return false;
-            if (!@unlink($path . '.rev')) return false;
+            if (file_exists($path . '.rev') && !@unlink($path . '.rev')) return false;
             if (!$this->write($path, $data)) return false;
             $this->write($path . '.rev', $revision);
             return true;

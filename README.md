@@ -116,6 +116,7 @@ $manager = new Manager([
         60 // minutes
     ),
 ]);
+$manager->registerPurgeHooks();
 $cache = $manager->section('products');
 $cache->fill(['code' => 'featured', 'type' => 'lists', 'value' => [12, 34]]);
 $cache->update();
@@ -150,6 +151,31 @@ application edits the table directly, disable promotion for the entire section
 with `new Cache($storage, $model, 60, warmOnRead: false)` and clear existing
 copies when changing configuration. `Manager::sync_all_sections()` returns
 false if a section reports a failure; the admin endpoint then returns HTTP 500.
+
+### Page cache purges
+
+Call `$manager->registerPurgeHooks()` when your plugin loads on each request.
+Site-wide purges in LiteSpeed Cache, WP Rocket, W3 Total Cache, WP Super Cache,
+WP Fastest Cache and Cache Enabler then clear the manager's sections for the
+current site, including pending files, memory entries and database rows.
+Registration is optional and opens no sections until a purge arrives. Purges
+outside WordPress must trigger a registered action to reach Layered Cache.
+
+Registrations are additive. To limit purges to certain sections or follow
+another plugin's site-wide cache-cleared action, replace the call above:
+
+```php
+$manager->registerPurgeHooks(['products'], ['acme_page_cache_cleared']);
+```
+
+LiteSpeed Cache, WP Rocket and W3 Total Cache also send post and URL purges.
+Set `object_id` to the WordPress post ID when caching post-specific data.
+A post purge removes entries with that ID. A URL purge matches the exact URL
+used as `code` and any positive post ID WordPress resolves for it. LiteSpeed
+and WP Rocket home page purges match the home URL with or without a trailing
+slash. Cache Enabler page purges also supply a post ID. Unresolved URLs never
+target ID `0`.
+Keep application-specific invalidation for lists and other derived data.
 
 ### WordPress key identity and upgrades
 

@@ -31,6 +31,7 @@ $manager = new Manager([
         120 // minutes
     ),
 ]);
+$manager->registerPurgeHooks();
 
 add_action('init', static function () use ($manager) {
     SyncCache::register($manager, SYNC, 'hourly');

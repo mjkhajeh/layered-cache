@@ -2,6 +2,8 @@
 namespace MJ\LayeredCache\WordPress;
 
 final class Manager {
+	private ?PurgeHooks $purgeHooks = null;
+
 	/** @param array<string, callable(): Cache> $factories */
 	public function __construct( private array $factories ) {}
 
@@ -9,10 +11,14 @@ final class Manager {
 		return array_keys( $this->factories );
 	}
 
-	public function section( string $name ): Cache {
+	private function checkSection( string $name ): void {
 		if ( !isset( $this->factories[$name] ) ) {
 			throw new \InvalidArgumentException( 'Unknown cache section: ' . $name );
 		}
+	}
+
+	public function section( string $name ): Cache {
+		$this->checkSection( $name );
 		return $this->factories[$name]();
 	}
 
@@ -26,6 +32,18 @@ final class Manager {
 
 	public function delete_expired_caches(): void {
 		foreach ( $this->sections() as $name ) $this->section( $name )->delete_by( [ 'expired' => true ] );
+	}
+
+	/**
+	 * Follow page cache purges on this site. Register on every request.
+	 * @param string[]|null $sections Section names, or null for all sections.
+	 * @param string[] $additionalHooks Other site-wide cache purge actions.
+	 */
+	public function registerPurgeHooks( ?array $sections = null, array $additionalHooks = [] ): void {
+		$sections ??= $this->sections();
+		foreach ( $sections as $name ) $this->checkSection( $name );
+		$this->purgeHooks ??= new PurgeHooks( $this );
+		$this->purgeHooks->register( $sections, $additionalHooks );
 	}
 
 	/** Optional dashboard sync. Register before admin_enqueue_scripts and AJAX dispatch. */

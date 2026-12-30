@@ -223,11 +223,98 @@ try {
     }
     verifyCache($cache->get('retry') === 'pending' && $cache->sync_all() && $cache->get('retry') === 'pending', 'retry retained file');
     echo "WordPress scalability tests passed\n";
+
+    verifyCache($cache->delete_all(), 'clear batch fixtures');
+    $unrelated = new Cache(new Storage($dir . '-other'), new LegacyKeyTestRow());
+    $opened = 0;
+    $manager = new Manager([
+        'posts' => static function () use ($reader, &$opened) {
+            if (++$opened === 1) do_action('wp_cache_cleared'); // Nested purge must not widen a post purge.
+            return $reader;
+        },
+        'unrelated' => static fn() => $unrelated,
+    ]);
+    $seed = static function ($code, $id, $persist = false) use ($reader) {
+        $reader->fill(['code' => $code, 'object_id' => $id, 'type' => 'page', 'value' => 'cached']);
+        verifyCache($reader->update($persist) && $reader->get($code) === 'cached', 'seed purge fixture');
+    };
+    $seed('list', 0);
+    $seed('other', 41, true);
+    $manager->registerPurgeHooks([]);
+    do_action('litespeed_purged_all');
+    $manager->registerPurgeHooks(['posts'], ['example_site_cache_cleared']);
+    $manager->registerPurgeHooks(['posts']);
+    foreach ([null, 0, -1, false, true, '42abc', [], (object) []] as $invalid) {
+        do_action('litespeed_purged_post', $invalid);
+    }
+    do_action('after_rocket_clean_files', []);
+    do_action('litespeed_purged_all_cssjs');
+    verifyCache(!$opened && count($memory->items) === 2, 'registration is lazy; unrelated or invalid events ignored');
+    foreach (['litespeed_purged_post' => 42, 'after_rocket_clean_post' => new WP_Post((object) ['ID' => 42]),
+        'w3tc_flush_post' => '42'] as $hook => $post) {
+        $seed('pending', 42);
+        $seed('saved', 42, true);
+        verifyCache($worker->get('pending') === 'cached', 'snapshot before purge');
+        $before = $opened;
+        do_action($hook, $post, [], 'en');
+        verifyCache($opened === $before + 1 && count($memory->items) === 2, $hook . ' runs once and clears matching memory');
+        verifyCache($worker->sync() && $reader->get('pending') === '' && $reader->get('saved') === '', $hook . ' clears files and rows');
+        verifyCache($reader->get('list') === 'cached' && $reader->get('other') === 'cached', $hook . ' preserves other IDs');
+    }
+    $archive = home_url('/archive/');
+    $seed($archive, 0);
+    do_action('after_rocket_clean_files', [$archive, home_url('/?p=41')]);
+    verifyCache($reader->get($archive) === '' && $reader->get('other') === '', 'URL batch matches codes and resolved posts');
+    $seed('page', 43, true);
+    do_action('cache_enabler_page_cache_cleared', $archive, 43);
+    verifyCache($reader->get('page') === '' && $reader->get('list') === 'cached', 'use supplied page ID, never zero');
+    $seed('/news/', 0);
+    do_action('litespeed_purged_link', '/news/');
+    verifyCache($reader->get('/news/') === '' && $reader->get('list') === 'cached', 'relative URL purge');
+    $seed('page', 42);
+    do_action('w3tc_flush_url', home_url('/?page_id=42'), ['extra']);
+    verifyCache($reader->get('page') === '' && $reader->get('list') === 'cached', 'W3TC URL purge');
+    foreach (['litespeed_purged_frontpage', 'after_rocket_clean_home'] as $hook) {
+        $seed(home_url('/'), 0, true);
+        do_action($hook);
+        verifyCache($reader->get(home_url('/')) === '' && $reader->get('list') === 'cached', $hook . ' only clears home');
+    }
+
+    foreach (['litespeed_purged_all', 'litespeed_purged_all_lscache', 'after_rocket_clean_domain',
+        'rocket_after_clean_domain', 'after_rocket_clean_cache_dir', 'w3tc_flush_all', 'w3tc_flush_posts', 'wp_cache_cleared',
+        'wpfc_delete_cache', 'cache_enabler_site_cache_cleared', 'cache_enabler_complete_cache_cleared',
+        'example_site_cache_cleared'] as $hook) {
+        $seed('pending', 0);
+        $seed('saved', 42, true);
+        do_action($hook);
+        verifyCache(!$memory->items && !$storage->entries()->valid(), $hook . ' clears memory and files');
+        verifyCache((int) $wpdb->get_var("SELECT COUNT(*) FROM `$table`") === 0, $hook . ' clears database');
+    }
+    verifyCache($unrelated->get(17) === 'latest', 'unregistered section preserved');
+    $manager->registerPurgeHooks();
+    $seed('refilled', 17);
+    $before = $opened;
+    $purgeAll = static function () {
+        do_action('litespeed_purged_all_lscache');
+        do_action('litespeed_purged_all_lscache');
+        do_action('litespeed_purged_all');
+    };
+    add_action('litespeed_purge_all', $purgeAll);
+    try {
+        do_action('litespeed_purge_all');
+    } finally {
+        remove_action('litespeed_purge_all', $purgeAll);
+    }
+    verifyCache($opened === $before + 1 && $reader->get('refilled') === '' && $unrelated->get(17) === '', 'one purge across all sections');
+    echo "WordPress page cache purge tests passed\n";
 } finally {
     $wpdb->query("DROP TABLE IF EXISTS `$legacyTable`");
     $wpdb->query('DROP TABLE IF EXISTS `' . $model->getTable() . '`');
-    foreach (new DirectoryIterator($dir) as $file) {
-        if ($file->isFile()) unlink($file->getPathname());
+    foreach ([$dir, $dir . '-other'] as $directory) {
+        if (!is_dir($directory)) continue;
+        foreach (new DirectoryIterator($directory) as $file) {
+            if ($file->isFile()) unlink($file->getPathname());
+        }
+        rmdir($directory);
     }
-    rmdir($dir);
 }

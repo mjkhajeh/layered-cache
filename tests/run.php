@@ -52,6 +52,7 @@ try {
     check($cache->delete('../key'), 'deletion');
     $first->offline = false;
     check($cache->get('../key') === null, 'offline deletion');
+    check($cache->set('../key', 8, 60) && $cache->get('../key') === 8, 'refill after deletion');
     $cache->set('ttl', 123, 1);
     sleep(1);
     check($cache->get('ttl') === null, 'expiry');

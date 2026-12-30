@@ -36,7 +36,7 @@
         "!/examples/README.md", "!/examples/php/products.php", "!/examples/wordpress/recent-posts-cache.php",
         "!/src/Cache.php", "!/src/InvalidKey.php", "!/src/MemcachedStore.php",
         "!/src/MemoryStore.php", "!/src/RedisStore.php", "!/src/SimpleCache.php",
-        "!/wordpress/Cache.php", "!/wordpress/Manager.php", "!/wordpress/Models/CacheModel.php",
+        "!/wordpress/Cache.php", "!/wordpress/Manager.php", "!/wordpress/PurgeHooks.php", "!/wordpress/Models/CacheModel.php",
         "!/wordpress/Cronjobs/RemoveCache.php", "!/wordpress/Cronjobs/SyncCache.php",
         "!/wordpress/assets/js/cache.js"
     ] },

@@ -87,6 +87,9 @@ define('EXAMPLE_CACHE_DIR', '/var/cache/my-site/recent-posts');
 2. Add `[cached_recent_posts]` to a page and view it twice. The first visit
    caches up to five public post IDs. Empty results are cached too.
 3. Publish a post and reload the page. The post change invalidates the list.
-4. WP-Cron syncs pending files to WPORM hourly and removes expired rows daily.
+4. Clear the site cache in LiteSpeed Cache, WP Rocket or another
+   [supported plugin](../README.md#page-cache-purges). The next shortcode render
+   rebuilds the list. The example opts in with `$manager->registerPurgeHooks()`.
+5. WP-Cron syncs pending files to WPORM hourly and removes expired rows daily.
    The WordPress adapter takes a lifetime in **minutes** (120 in this example).
    Deactivation clears the schedules and leaves the table and files in place.

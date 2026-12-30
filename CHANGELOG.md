@@ -5,6 +5,17 @@ Release versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Added
+
+- `Manager::registerPurgeHooks()` links selected WordPress sections to site,
+  post and URL purges from supported page cache plugins. Additional site-wide
+  purge actions can be registered by name.
+
+### Fixed
+
+- File entries can be created and repopulated after a purge when no previous
+  revision file exists.
+
 ## [1.0.0] - 2026-12-27
 
 ### Added
