@@ -2,6 +2,7 @@
 /.github export-ignore
 /.gitignore export-ignore
 /.gitattributes export-ignore
+/AGENTS.md export-ignore
 /examples/php/.gitignore export-ignore
 /tests export-ignore
 /composer.lock export-ignore

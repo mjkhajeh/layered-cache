@@ -2,8 +2,10 @@
 namespace MJ\LayeredCache\WordPress\Models;
 
 use MJ\LayeredCache\Cache as Storage;
-use MJ\WPORM\Model;
 use MJ\WPORM\Blueprint;
+use MJ\WPORM\DB;
+use MJ\WPORM\Model;
+use MJ\WPORM\SchemaBuilder;
 
 abstract class CacheModel extends Model {
 	private const INDEXES = [
@@ -29,45 +31,55 @@ abstract class CacheModel extends Model {
 		$table->datetime( 'expire' );
 		foreach ( self::INDEXES as $name => $columns ) $table->index( $columns, $name );
 	}
+
 	/** Upgrade the original BIGINT schema once per table, before allowing string keys. */
 	public function ensureKeySchema( Storage $store ): void {
-		global $wpdb;
 		static $checked = [];
 		$table = $this->getTable();
 		if ( isset( $checked[$table] ) ) return;
-		$quoted = '`' . str_replace( '`', '``', $table ) . '`';
-		$ready = $store->synchronized( static function () use ( $wpdb, $quoted ) {
-			$column = $wpdb->get_row( "SHOW COLUMNS FROM $quoted LIKE 'code'" );
-			if ( !$column ) return false;
-			$changes = [];
-			if ( preg_match( '/^bigint\b/i', $column->Type ) ) {
-				$changes[] = 'MODIFY code VARCHAR(65) NOT NULL';
-			} elseif ( strtolower( $column->Type ) !== 'varchar(65)' ) return false;
-			$indexes = [];
-			$definitions = $wpdb->get_results( "SHOW INDEX FROM $quoted" );
-			if ( $wpdb->last_error || !$definitions ) return false;
-			foreach ( $definitions as $index ) {
-				$indexes[$index->Key_name][(int) $index->Seq_in_index] = $index->Column_name;
-			}
-			if ( $column->Key !== 'UNI' ) {
-				// Earlier schemas allowed multiple rows per code. Keep the newest row.
-				if ( $wpdb->query( "DELETE older FROM $quoted older INNER JOIN
-					(SELECT code, MAX(id) AS keep_id FROM $quoted GROUP BY code HAVING COUNT(*) > 1) duplicates
-					ON older.code = duplicates.code AND older.id <> duplicates.keep_id" ) === false ) return false;
-				$changes[] = 'ADD UNIQUE KEY lc_unique_code (code)';
-			}
-			foreach ( self::INDEXES as $name => $columns ) {
-				if ( isset( $indexes[$name] ) ) {
-					ksort( $indexes[$name] );
-					if ( array_values( $indexes[$name] ) === $columns ) continue;
-					$changes[] = "DROP INDEX `$name`";
-				}
-				$changes[] = "ADD KEY $name (`" . implode( '`,`', $columns ) . '`)';
-			}
-			return !$changes || $wpdb->query( "ALTER TABLE $quoted " . implode( ', ', $changes ) ) !== false;
-		} );
+		$ready = $store->synchronized( static fn() => self::upgradeKeySchema( $table ) );
 		if ( !$ready ) throw new \RuntimeException( 'Cannot initialize cache schema for ' . $table );
 		$checked[$table] = true;
+	}
+
+	private static function upgradeKeySchema( string $table ): bool {
+		$schema = new SchemaBuilder();
+		$code = array_column( $schema->getColumns( $table ), null, 'name' )['code'] ?? null;
+		if ( !$code ) return false;
+		$legacy = $code['type_name'] === 'bigint';
+		if ( !$legacy && $code['type'] !== 'varchar(65)' ) return false;
+
+		$indexes = $schema->getIndexes( $table );
+		if ( !$indexes ) return false;
+		$missing = self::INDEXES;
+		$drop = [];
+		$unique = false;
+		foreach ( $indexes as $index ) {
+			$name = $index['name'];
+			if ( isset( self::INDEXES[$name] ) ) {
+				if ( $index['columns'] === self::INDEXES[$name] ) unset( $missing[$name] );
+				else $drop[] = $name;
+			} elseif ( $index['unique'] && $index['columns'] === [ 'code' ] ) {
+				$unique = true;
+			} elseif ( $name === 'lc_unique_code' ) {
+				$drop[] = $name;
+			}
+		}
+
+		if ( !$unique ) {
+			// Materialize the highest ID per code so MySQL can delete from the same table.
+			$latest = DB::table( $table )->select( 'MAX(id) AS keep_id' )->groupBy( 'code' );
+			$ids = DB::table( $latest, 'latest' )->select( 'keep_id' );
+			if ( DB::table( $table )->whereNotInSub( 'id', $ids )->delete() === false ) return false;
+		}
+
+		CacheBlueprint::dropIndexesFrom( $schema, $table, $drop );
+		$schema->table( $table, static function ( Blueprint $blueprint ) use ( $legacy, $unique, $missing ) {
+			if ( $legacy ) $blueprint->string( 'code', 65 )->change();
+			if ( !$unique ) $blueprint->unique( [ 'code' ], 'lc_unique_code' );
+			foreach ( $missing as $name => $columns ) $blueprint->index( $columns, $name );
+		} );
+		return true;
 	}
 
 	private function active() {
@@ -76,8 +88,7 @@ abstract class CacheModel extends Model {
 
 	/** Keep the indexed predicate, then enforce the same byte comparison as PHP. */
 	public function filterTypes( $query, array $types ): void {
-		$slots = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
-		$query->whereIn( 'type', $types )->whereRaw( "CAST(`type` AS BINARY) IN ($slots)", $types );
+		$query->whereIn( 'type', $types )->whereIn( 'CONVERT(`type`, BINARY)', $types );
 	}
 
 	public function first_by_code( $code, $object_id = null, $type = '' ) {

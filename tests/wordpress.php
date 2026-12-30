@@ -2,7 +2,11 @@
 use MJ\LayeredCache\Cache as Storage;
 use MJ\LayeredCache\WordPress\Cache;
 use MJ\LayeredCache\WordPress\Manager;
+use MJ\LayeredCache\WordPress\Models\CacheBlueprint;
 use MJ\LayeredCache\WordPress\Models\CacheModel;
+use MJ\WPORM\Blueprint;
+use MJ\WPORM\DB;
+use MJ\WPORM\SchemaBuilder;
 
 if (PHP_SAPI !== 'cli') exit;
 $loader = getenv('WP_LOAD_PATH');
@@ -44,20 +48,32 @@ $suffix = bin2hex(random_bytes(10));
 define('TEST_CACHE_TABLE', 'lc_test_' . $suffix);
 $dir = sys_get_temp_dir() . '/lc-' . $suffix;
 $storage = new Storage($dir);
+$schema = new SchemaBuilder();
 $model = new InvalidationTestRow();
 $table = $model->getTable();
-$legacyTable = $wpdb->prefix . TEST_CACHE_TABLE . '_legacy';
+$legacyTable = TEST_CACHE_TABLE . '_legacy';
 try {
-    $indexes = ['lc_expire', 'lc_type_expire', 'lc_type_object_expire', 'lc_object_expire'];
-    $checkIndexes = static function ($name) use ($wpdb, $indexes) {
-        verifyCache(!array_diff($indexes, $wpdb->get_col("SHOW INDEX FROM `$name`", 2)), 'indexes on ' . $name);
-        verifyCache($wpdb->get_col("SHOW INDEX FROM `$name` WHERE Key_name = 'lc_type_expire'", 4) === ['type', 'expire'], 'type lookup index order');
+    $indexes = [
+        'lc_expire' => ['expire'],
+        'lc_type_expire' => ['type', 'expire'],
+        'lc_type_object_expire' => ['type', 'object_id', 'expire'],
+        'lc_object_expire' => ['object_id', 'expire'],
+    ];
+    $checkSchema = static function ($name) use ($schema, $indexes) {
+        verifyCache($schema->getColumnType($name, 'code', true) === 'varchar(65)', 'code type on ' . $name);
+        verifyCache($schema->hasIndex($name, ['code'], 'unique'), 'unique code on ' . $name);
+        $actual = array_column($schema->getIndexes($name), 'columns', 'name');
+        foreach ($indexes as $index => $columns) {
+            verifyCache(($actual[$index] ?? null) === $columns, $index . ' column order on ' . $name);
+        }
     };
-    $checkIndexes($table);
-    $drop = 'DROP INDEX ' . implode(', DROP INDEX ', $indexes);
-    verifyCache($wpdb->query("ALTER TABLE `$table` $drop, ADD INDEX lc_type_expire (expire, type)") !== false, 'simulate partial migration');
+    $checkSchema($table);
+    CacheBlueprint::dropIndexesFrom($schema, $table, array_keys($indexes));
+    $schema->table($table, static function (Blueprint $blueprint) {
+        $blueprint->index(['expire', 'type'], 'lc_type_expire');
+    });
     $cache = new Cache($storage, $model);
-    $checkIndexes($table);
+    $checkSchema($table);
     $keys = ['001', '1', '1.0', '1e0', '0', '00', 'Case', 'case', 'case ', 'a/b',
         '123456789012345678901234567890', '123456789012345678901234567891',
         ['id' => 1], '{"id":1}', ['id' => '1'], 'پزشک', '۱۲', '12'];
@@ -78,17 +94,36 @@ try {
     verifyCache($cache->get('001') === '' && $cache->get(0) === '' && $cache->get(1) === 1, 'isolated delete');
     verifyCache($cache->delete_all(), 'clear key tests');
 
-    verifyCache($wpdb->query("CREATE TABLE `$legacyTable` LIKE `{$model->getTable()}`") !== false, 'copy schema');
-    verifyCache($wpdb->query("ALTER TABLE `$legacyTable` $drop, DROP INDEX lc_unique_code, MODIFY code BIGINT NOT NULL") !== false, 'legacy schema');
-    foreach (['old', 'latest'] as $value) {
-        $wpdb->insert($legacyTable, ['code' => 17, 'type' => 'legacy', 'object_id' => 0,
-            'val' => json_encode($value), 'expire' => date('Y-m-d H:i:s', time() + 600)]);
+    $schema->create($legacyTable, static function (Blueprint $blueprint) {
+        $blueprint->id();
+        $blueprint->bigInteger('code');
+        $blueprint->string('type');
+        $blueprint->integer('object_id');
+        $blueprint->longText('val');
+        $blueprint->datetime('expire');
+    });
+    foreach ([[17, 'old'], [18, 'other'], [17, 'latest']] as [$code, $value]) {
+        $row = LegacyKeyTestRow::create(['code' => $code, 'type' => 'legacy', 'object_id' => 0,
+            'val' => $value, 'expire' => date('Y-m-d H:i:s', time() + 600)]);
+        verifyCache($row->exists, 'seed legacy row');
     }
+    // WPORM applies alterations separately. Interrupt the upgrade after the column change.
+    $rejectIndex = static fn($sql) => str_starts_with($sql, 'ALTER') && str_contains($sql, $legacyTable)
+        && str_contains($sql, 'lc_unique_code') ? '' : $sql;
+    $failed = false;
+    add_filter('query', $rejectIndex);
+    try {
+        new Cache($storage, new LegacyKeyTestRow());
+    } catch (RuntimeException $e) {
+        $failed = true;
+    } finally {
+        remove_filter('query', $rejectIndex);
+    }
+    verifyCache($failed && !$schema->hasIndex($legacyTable, ['code'], 'unique'), 'report interrupted upgrade');
     $legacy = new Cache($storage, new LegacyKeyTestRow());
-    $checkIndexes($legacyTable);
+    $checkSchema($legacyTable);
     verifyCache($legacy->get(17) === 'latest' && $legacy->get('017') === '', 'legacy numeric key');
-    verifyCache((int) $wpdb->get_var("SELECT COUNT(*) FROM `$legacyTable`") === 1, 'deduplicate');
-    verifyCache($wpdb->get_row("SHOW COLUMNS FROM `$legacyTable` LIKE 'code'")->Key === 'UNI', 'unique index');
+    verifyCache($legacy->get(18) === 'other' && DB::table($legacyTable)->count() === 2, 'deduplicate per code');
     echo "WordPress key and migration tests passed\n";
     foreach ([false, true] as $database) {
         foreach (['List', 'list', 'list ', '0'] as $type) {
@@ -163,7 +198,7 @@ try {
     verifyCache($short->update() && $worker->get('deadline') === 'short', 'load short lifetime');
     $deadline = $storage->getEntry($cache->hash_code('deadline'))['expires'];
     verifyCache($worker->sync(), 'sync with different worker lifetime');
-    $saved = $wpdb->get_var($wpdb->prepare("SELECT expire FROM `$table` WHERE code = %s", $cache->hash_code('deadline')));
+    $saved = DB::table($table)->where('code', $cache->hash_code('deadline'))->value('expire');
     verifyCache($saved === date('Y-m-d H:i:s', $deadline), 'preserve original deadline');
     $cold = new Cache($storage, $model, 60, false);
     $key = $cache->hash_code('deadline');
@@ -181,10 +216,10 @@ try {
     verifyCache($reader->get('deadline', 'wrong') === '' && !$memory->items, 'filter miss stays cold');
     verifyCache($reader->get('deadline') === 'short' && count($memory->items) === 1, 'database hit warms memory');
     verifyCache($storage->getEntry($key)['expires'] === $deadline, 'warm file retains deadline');
-    $before = $wpdb->num_queries;
+    $before = get_num_queries();
     verifyCache($reader->get('deadline') === 'short' && $worker->get('deadline') === 'short', 'warm memory and file');
     verifyCache($reader->sync() && $reader->sync_all(), 'skip clean copies');
-    verifyCache($wpdb->num_queries === $before, 'no queries for warm reads or clean sync');
+    verifyCache(get_num_queries() === $before, 'no queries for warm reads or clean sync');
     verifyCache($reader->delete_by(['code' => 'deadline']) && !$memory->items, 'invalidate warmed layers');
     verifyCache($worker->sync() && $worker->get('deadline') === '', 'stale warm copy cannot restore row');
     verifyCache($cache->delete_all(), 'clear sync fixtures');
@@ -195,25 +230,26 @@ try {
         $cache->fill(['code' => $id, 'type' => 'batch', 'object_id' => $id, 'value' => $values[$id % 5]]);
         verifyCache($cache->update(), 'queue batch');
     }
-    $before = $wpdb->num_queries;
+    $before = get_num_queries();
     verifyCache($cache->sync_all(), 'batch sync');
-    verifyCache($wpdb->num_queries - $before === 3, '205 entries in three queries');
-    verifyCache((int) $wpdb->get_var("SELECT COUNT(*) FROM `$table`") === 205, 'all rows synced');
+    verifyCache(get_num_queries() - $before === 3, '205 entries in three queries');
+    verifyCache(DB::table($table)->count() === 205, 'all rows synced');
     foreach (range(1, 5) as $id) verifyCache($cache->get($id) === $values[$id % 5], 'JSON type');
     $cache->value = 'replaced';
     verifyCache($cache->sync() && $cache->get(5) === 'replaced', 'duplicate-key update');
-    $wpdb->query("UPDATE `$table` SET expire='2000-01-01' WHERE object_id <= 201");
-    $before = $wpdb->num_queries;
+    $expired = DB::table($table)->where('object_id', '<=', 201)->update(['expire' => '2000-01-01 00:00:00']);
+    verifyCache($expired === 201, 'expire batch fixtures');
+    $before = get_num_queries();
     verifyCache($cache->delete_by(['expired' => true]), 'expired cleanup');
-    verifyCache($wpdb->num_queries - $before === 3, 'bounded cleanup');
-    verifyCache((int) $wpdb->get_var("SELECT COUNT(*) FROM `$table`") === 4, 'live rows retained');
+    verifyCache(get_num_queries() - $before === 3, 'bounded cleanup');
+    verifyCache(DB::table($table)->count() === 4, 'live rows retained');
     verifyCache($cache->delete_by(['condition' => 'AND', 'object_id' => range(1, 203), 'type' => 'batch']), 'chunked AND');
     verifyCache($cache->get(203) === '' && $cache->get(204) === $values[4], 'chunk boundaries');
     verifyCache($cache->delete_by(['code' => range(1, 205)]), 'chunked codes');
-    verifyCache((int) $wpdb->get_var("SELECT COUNT(*) FROM `$table`") === 0, 'all chunks deleted');
+    verifyCache(DB::table($table)->count() === 0, 'all chunks deleted');
     $cache->fill(['code' => 'retry', 'value' => 'pending']);
     verifyCache($cache->update(), 'queue retry');
-    $fail = static fn($sql) => str_starts_with($sql, "INSERT INTO `$table`") ? '' : $sql;
+    $fail = static fn($sql) => str_starts_with($sql, 'INSERT') && str_contains($sql, $table) ? '' : $sql;
     add_filter('query', $fail);
     try {
         $manager = new Manager(['test' => static fn() => $cache]);
@@ -288,7 +324,7 @@ try {
         $seed('saved', 42, true);
         do_action($hook);
         verifyCache(!$memory->items && !$storage->entries()->valid(), $hook . ' clears memory and files');
-        verifyCache((int) $wpdb->get_var("SELECT COUNT(*) FROM `$table`") === 0, $hook . ' clears database');
+        verifyCache(DB::table($table)->count() === 0, $hook . ' clears database');
     }
     verifyCache($unrelated->get(17) === 'latest', 'unregistered section preserved');
     $manager->registerPurgeHooks();
@@ -308,8 +344,8 @@ try {
     verifyCache($opened === $before + 1 && $reader->get('refilled') === '' && $unrelated->get(17) === '', 'one purge across all sections');
     echo "WordPress page cache purge tests passed\n";
 } finally {
-    $wpdb->query("DROP TABLE IF EXISTS `$legacyTable`");
-    $wpdb->query('DROP TABLE IF EXISTS `' . $model->getTable() . '`');
+    $schema->dropIfExists($legacyTable);
+    $schema->dropIfExists($table);
     foreach ([$dir, $dir . '-other'] as $directory) {
         if (!is_dir($directory)) continue;
         foreach (new DirectoryIterator($directory) as $file) {
